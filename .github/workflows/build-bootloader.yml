@@ -1,0 +1,100 @@
+name: Build Custom Bootloader Wheel
+
+on:
+  workflow_dispatch:  # 수동 실행
+    inputs:
+      create_release:
+        description: 'Create GitHub Release'
+        required: true
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+  push:
+    tags:
+      - 'v*'  # v로 시작하는 태그가 푸시되면 자동 실행
+
+jobs:
+  build-wheel:
+    runs-on: windows-latest  # Windows 11 환경
+
+    strategy:
+      matrix:
+        python-version: ['3.9', '3.11', '3.12']
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install build wheel setuptools
+
+    - name: Install Visual Studio Build Tools
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Build bootloader
+      run: |
+        cd bootloader
+        python waf all
+      shell: cmd
+
+    - name: Build custom wheel
+      run: |
+        python build_wheel_with_bootloader.py
+      shell: cmd
+
+    - name: Get PyInstaller version
+      id: get_version
+      run: |
+        $content = Get-Content "PyInstaller/__init__.py" -Raw
+        $version = [regex]::Match($content, "__version__\s*=\s*['\"]([^'\"]+)['\"]").Groups[1].Value
+        echo "VERSION=$version" >> $env:GITHUB_OUTPUT
+        echo "PyInstaller version: $version"
+      shell: pwsh
+
+    - name: Upload wheel artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: pyinstaller-wheel-py${{ matrix.python-version }}
+        path: dist/*.whl
+        retention-days: 30
+
+    - name: Create Release and Upload
+      if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.create_release == 'true'
+      uses: softprops/action-gh-release@v1
+      with:
+        tag_name: ${{ github.ref_name || format('v{0}', steps.get_version.outputs.VERSION) }}
+        name: PyInstaller ${{ steps.get_version.outputs.VERSION }} - Custom Bootloader
+        body: |
+          ## PyInstaller with Custom Bootloader
+
+          ### Build Information
+          - **OS**: Windows 11
+          - **Python**: ${{ matrix.python-version }}
+          - **Bootloader**: Custom built with Visual Studio
+          - **Build Date**: ${{ github.event.head_commit.timestamp }}
+
+          ### Installation
+          ```bash
+          pip install https://github.com/simryang/pyinstaller_bootloader_w11/releases/download/${{ github.ref_name }}/PyInstaller-${{ steps.get_version.outputs.VERSION }}+bootloader.win11.py${{ matrix.python-version }}-py3-none-any.whl
+          ```
+
+          ### Features
+          - ✅ Custom bootloader optimized for Windows 11
+          - ✅ Built with Visual Studio (static linking)
+          - ✅ Compatible with all Python versions
+          - ✅ Includes debug and windowed variants
+
+        files: dist/*.whl
+        draft: false
+        prerelease: false
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
